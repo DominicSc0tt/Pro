@@ -2,6 +2,7 @@ import os
 import uuid
 import html
 import tempfile
+import threading
 from datetime import datetime
 
 # Тяжёлые библиотеки (python-docx, openpyxl, pymupdf, PIL, pywin32) импортируются
@@ -9,6 +10,10 @@ from datetime import datetime
 
 _PREVIEW_CACHE = {}
 _MAX_CACHE_ITEMS = 30
+# Кэш читается и пишется из фоновых потоков предпросмотра (_PreviewWorker)
+# и из главного потока — доступ сериализуем блокировкой. Тяжёлая
+# конвертация/рендер выполняется уже БЕЗ блокировки.
+_CACHE_LOCK = threading.Lock()
 
 
 def _get_cache_key(filepath: str, prefix: str):
@@ -20,10 +25,11 @@ def _get_cache_key(filepath: str, prefix: str):
 
 
 def _put_cache(key, value):
-    if len(_PREVIEW_CACHE) >= _MAX_CACHE_ITEMS:
-        oldest_key = next(iter(_PREVIEW_CACHE))
-        _PREVIEW_CACHE.pop(oldest_key, None)
-    _PREVIEW_CACHE[key] = value
+    with _CACHE_LOCK:
+        if len(_PREVIEW_CACHE) >= _MAX_CACHE_ITEMS:
+            oldest_key = next(iter(_PREVIEW_CACHE))
+            _PREVIEW_CACHE.pop(oldest_key, None)
+        _PREVIEW_CACHE[key] = value
 
 
 def _temp_path(suffix: str) -> str:
@@ -47,8 +53,9 @@ def _iter_block_items(parent):
 
 def render_pdf_pages(filepath: str, dpi: int = 150) -> list:
     key = _get_cache_key(filepath, f"pdf_{dpi}")
-    if key in _PREVIEW_CACHE:
-        return _PREVIEW_CACHE[key]
+    with _CACHE_LOCK:
+        if key in _PREVIEW_CACHE:
+            return _PREVIEW_CACHE[key]
 
     images = []
     import pymupdf
@@ -65,8 +72,9 @@ def render_pdf_pages(filepath: str, dpi: int = 150) -> list:
 
 def docx_to_html(filepath: str) -> str:
     key = _get_cache_key(filepath, "word")
-    if key in _PREVIEW_CACHE:
-        return _PREVIEW_CACHE[key]
+    with _CACHE_LOCK:
+        if key in _PREVIEW_CACHE:
+            return _PREVIEW_CACHE[key]
 
     ext = os.path.splitext(filepath)[1].lower()
     temp_docx = None
@@ -142,8 +150,9 @@ def _format_cell_value(val):
 def read_excel_sheets(filepath: str) -> dict:
     """Читает книгу Excel в структуру для предпросмотра: {лист: {rows, merges, bold}}."""
     key = _get_cache_key(filepath, "excel")
-    if key in _PREVIEW_CACHE:
-        return _PREVIEW_CACHE[key]
+    with _CACHE_LOCK:
+        if key in _PREVIEW_CACHE:
+            return _PREVIEW_CACHE[key]
 
     ext = os.path.splitext(filepath)[1].lower()
     temp_xlsx = None

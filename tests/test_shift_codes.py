@@ -9,6 +9,11 @@ from datetime import date
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+# Qt-платформа должна быть задана ДО импорта PyQt6: после первого импорта
+# плагин уже выбран и offscreen-режим не применится.
+os.environ.setdefault("PRO_HEADLESS", "1")
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
 from PyQt6.QtCore import QDate
 
 from app.schedule.shift_codes import (
@@ -1650,8 +1655,6 @@ def test_fill_month_preserves_absence_codes():
 
 
 def main():
-    os.environ.setdefault("PRO_HEADLESS", "1")
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     for name, func in sorted(globals().items()):
         if name.startswith("test_") and callable(func):
             func()

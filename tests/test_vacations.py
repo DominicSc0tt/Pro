@@ -8,6 +8,11 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+# Qt-платформа должна быть задана ДО импорта PyQt6: после первого импорта
+# плагин уже выбран и offscreen-режим не применится.
+os.environ.setdefault("PRO_HEADLESS", "1")
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
 from PyQt6.QtCore import QDate
 from PyQt6.QtGui import QImage, QPainter
 from PyQt6.QtWidgets import QApplication
@@ -155,6 +160,36 @@ def test_ui_tabs_and_main_window():
     vpage.ensure_loaded()
     win.show()
     app.processEvents()
+
+
+def test_right_card_allowed_days_with_harm_and_irregular():
+    """Правая карточка считает «Всего положено» и «Остаток» с учётом дней за
+    вредность и ненормированный день — так же, как таблица «Личный состав»."""
+    get_app()
+    tmp_db = os.path.join(tempfile.mkdtemp(), "vac_card.db")
+    db = DatabaseManager(tmp_db)
+    pid = db.add_person("Петров", "Пётр", position="Командир отделения")
+    db.update_vacation_info(pid, 28, 7, "7 дн.", "5 дн.")
+    db.add_vacation(pid, "2026-06-05", "2026-06-18", "Основной", "", main_days=14)
+
+    page = VacationSchedulePage(None, db_path=tmp_db)
+    page._set_year(2026)
+    # 28 основных + 7 доп. + 7 за вредность + 5 за ненормированный день = 47.
+    check(page.staff_table.rowCount() == 1,
+          f"строк в таблице ЛС: {page.staff_table.rowCount()}")
+    check(page.staff_table.item(0, 4).text() == "47",
+          f"ЛС: положено 47: {page.staff_table.item(0, 4).text()}")
+    check(page.staff_table.item(0, 6).text() == "33",
+          f"ЛС: остаток 47 − 14 = 33: {page.staff_table.item(0, 6).text()}")
+
+    page.staff_table.selectRow(0)
+    page._on_staff_selected()
+    text = page.person_info_label.text()
+    check("Всего положено: 47 дн." in text,
+          f"карточка: «Всего положено» с вредностью и ненорм. днём: {text!r}")
+    check("Остаток: 33 дн." in text,
+          f"карточка: «Остаток» совпадает с таблицей ЛС: {text!r}")
+    page.close()
 
 
 def test_overlap_seam_no_vertical_stripe():
@@ -410,8 +445,6 @@ def test_action_buttons_flow_layout():
 
 
 def main():
-    os.environ.setdefault("PRO_HEADLESS", "1")
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
     for name, func in sorted(globals().items()):
         if name.startswith("test_") and callable(func):
             func()

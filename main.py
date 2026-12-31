@@ -38,7 +38,7 @@ def _resolve_qt_platform():
     окно гарантированно появилось на экране.
     """
     platform = os.environ.get("QT_QPA_PLATFORM", "").strip().lower()
-    if platform in ("offscreen", "minimal") and os.environ.get("PRO_HEADLESS") != "0":
+    if platform in ("offscreen", "minimal") and os.environ.get("PRO_HEADLESS") != "1":
         os.environ.pop("QT_QPA_PLATFORM", None)
         print(
             f"Переменная QT_QPA_PLATFORM={platform} проигнорирована — запускается обычное окно. "

@@ -603,7 +603,7 @@ class DatabaseManager:
                 ("person_crews", "person_id"), ("person_categories", "person_id"),
                 ("documents", "person_id"), ("custom_fields", "person_id"),
                 ("children", "person_id"), ("shifts", "person_id"),
-                ("vacations", "person_id"),
+                ("vacations", "person_id"), ("phones", "person_id"),
             ):
                 for old, new in mapping.items():
                     conn.execute(f"UPDATE {table} SET {col} = ? WHERE {col} = ?", (new, old))

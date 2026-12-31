@@ -114,6 +114,8 @@ def test_compact_person_ids():
     db.delete_person(p1)         # остаются 2 и 3
     db.delete_person(p3)         # остаётся только 2
     db.add_vacation(2, "2026-06-05", "2026-06-18", "Основной", "Часть 1", main_days=14)
+    phones = ["+7 (999) 111-11-11", "8 (900) 222-33-44"]
+    db.set_phones(2, phones)
 
     moved = db.compact_person_ids()
     check(moved == 1, f"перенумеровано записей: {moved}")
@@ -122,6 +124,10 @@ def test_compact_person_ids():
     vacs = db.get_vacations_for_year(2026)
     check(len(vacs) == 1 and vacs[0][1] == 1,
           f"ссылки отпуска обновлены: {vacs}")
+    check(db.get_phones(1) == phones,
+          f"телефоны перенесены на новый person_id: {db.get_phones(1)}")
+    check(db.get_phones(2) == [],
+          f"за старым person_id телефонов не осталось: {db.get_phones(2)}")
 
 
 def test_multiple_phones():

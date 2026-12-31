@@ -3,7 +3,16 @@
 справа — карточка сотрудника с его периодами отпуска, внизу — строка состояния."""
 import calendar
 import logging
+import os
+import sys
 from datetime import date, timedelta
+
+if __package__ in (None, ""):
+    # Прямой запуск файла (python app/vacation/vacation_page.py): в sys.path
+    # попадает папка модуля, а не корень проекта — добавляем корень вручную,
+    # иначе пакет app не импортируется.
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__)))))
 
 from PyQt6.QtCore import Qt, QRectF, QTimer
 from PyQt6.QtGui import QColor, QPainter, QPen, QBrush, QPainterPath, QShowEvent
@@ -45,6 +54,20 @@ def allocated_days(period) -> int:
     Запись: (id, start, end, tipo, note, main_days, harmful_days, extra_days, irregular_days).
     """
     return sum(int(x or 0) for x in period[5:9])
+
+
+def allowed_vacation_days(vac_d, extra_d, harm, irreg) -> int:
+    """Положенные дни отпуска: основной + доп. дни + вредность + ненорм. день.
+
+    Единый расчёт для таблицы «Личный состав», правой карточки и подсветки
+    колонки «Дней» на графике — значения везде должны совпадать.
+    """
+    return (
+        int(vac_d or 28)
+        + int(extra_d or 0)
+        + parse_days_limit(harm)
+        + parse_days_limit(irreg)
+    )
 
 
 def is_business_trip(period) -> bool:
@@ -866,7 +889,7 @@ class VacationSchedulePage(QWidget):
                 month_overlaps.append(cnt)
 
             for i, row in enumerate(people):
-                pid, sur, nm, pat, pos, crew, vac_d, extra_d, _harm, _irreg = row
+                pid, sur, nm, pat, pos, crew, vac_d, extra_d, harm, irreg = row
                 fio = " ".join(x for x in (sur, nm, pat) if x)
                 periods = self._vacations_by_person.get(pid, [])
                 total_days = sum(allocated_days(p) for p in periods)
@@ -987,7 +1010,7 @@ class VacationSchedulePage(QWidget):
                 it_days = NumericTableWidgetItem(str(total_days))
                 it_days.setData(Qt.ItemDataRole.UserRole, total_days)
                 it_days.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                allowed = int(vac_d or 28) + int(extra_d or 0)
+                allowed = allowed_vacation_days(vac_d, extra_d, harm, irreg)
                 if allowed and total_days > allowed:
                     it_days.setBackground(QColor(198, 40, 40, 90))
                 elif allowed and total_days == allowed:
@@ -1067,14 +1090,9 @@ class VacationSchedulePage(QWidget):
         try:
             tbl.setRowCount(len(people))
             for i, row in enumerate(people):
-                pid, sur, nm, pat, pos, crew, vac_d, extra_d, _harm, _irreg = row
+                pid, sur, nm, pat, pos, crew, vac_d, extra_d, harm, irreg = row
                 fio = " ".join(x for x in (sur, nm, pat) if x)
-                allowed = (
-                    int(vac_d or 28)
-                    + int(extra_d or 0)
-                    + parse_days_limit(_harm)
-                    + parse_days_limit(_irreg)
-                )
+                allowed = allowed_vacation_days(vac_d, extra_d, harm, irreg)
                 periods = self._vacations_by_person.get(pid, [])
                 planned = sum(allocated_days(p) for p in periods)
                 left = allowed - planned
@@ -1275,7 +1293,7 @@ class VacationSchedulePage(QWidget):
         fio = " ".join(x for x in (sur, nm, pat) if x)
         vac_d = int(vac_d or 28)
         extra_d = int(extra_d or 0)
-        allowed = vac_d + extra_d
+        allowed = allowed_vacation_days(vac_d, extra_d, harm, irreg)
         periods = self.db.get_person_vacations(person_id, self.current_year)
         planned = sum(allocated_days(p) for p in periods)
         left = allowed - planned
