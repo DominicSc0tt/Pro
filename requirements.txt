@@ -1,0 +1,24 @@
+﻿# Учёт людей и документов (Pro) — зависимости
+# Установка: env\Scripts\python.exe -m pip install -r requirements.txt
+
+# Интерфейс
+PyQt6==6.12.2
+PyQt6-Fluent-Widgets==1.11.3
+
+# Экспорт и работа с документами
+openpyxl==3.1.5
+python-docx==1.2.0
+PyMuPDF==1.28.2
+Pillow==13.0.0
+
+# Почта (IMAP + парсер через Edge)
+imap-tools==1.17.2
+playwright==1.66.1
+rarfile==4.5
+
+# Интеграция с Windows
+keyring==25.7.0
+pywin32==312
+winocr==0.0.15
+
+# sqlite3 не указан — модуль стандартной библиотеки Python, отдельной установки не требует.

@@ -1,0 +1,48 @@
+# --- Архивы и временные файлы ---
+Pro.zip
+Pro-*.zip
+*.pyc
+*.pyo
+__pycache__/
+_tmp_*.py
+_check_*.py
+*.tmp
+*.bak
+~$*
+
+# --- Окружение и локальная разработка ---
+env/
+.venv/
+venv/
+.vscode/
+.idea/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+
+# --- Сборка exe (PyInstaller): рабочие каталоги ---
+build/
+dist/
+
+# --- Логи ---
+logs/
+*.log
+
+# --- Профиль браузера парсера почты (пересоздаётся заново) ---
+armgs_session/
+
+# --- Данные приложения — не включаются в репозиторий ---
+database.db
+database.db-wal
+database.db-shm
+database.db-journal
+documents_storage/
+123/
+
+# --- Служебные файлы ОС ---
+Thumbs.db
+desktop.ini
+.DS_Store
+50 ПСЧ табель учета рабочего времени на 2 листа с 1 по 28 Февраля 2027 года.xlsx
+50 ПСЧ табель учета рабочего времени на 2 листа с 1 по 31 Января 2027 года.xlsx
