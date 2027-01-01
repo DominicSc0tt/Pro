@@ -8,19 +8,25 @@
 """
 import logging
 
-from PyQt6.QtCore import Qt, QSettings
+from PyQt6.QtCore import QSettings, Qt, QTimer
 from PyQt6.QtWidgets import QApplication, QWidget
+from qfluentwidgets import FluentIcon as FIF
 from qfluentwidgets import (
-    FluentWindow, InfoBar, InfoBarPosition, setTheme, setThemeColor, Theme,
-    FluentIcon as FIF, NavigationItemPosition
+    FluentWindow,
+    InfoBar,
+    InfoBarPosition,
+    NavigationItemPosition,
+    Theme,
+    setTheme,
+    setThemeColor,
 )
 from qfluentwidgets.common import qrouter
 
-from app.dialogs import AppSettingsDialog
 from app.core.database import DatabaseManager
+from app.dialogs import AppSettingsDialog
 from app.lazy_page import LazyPage
 from app.people.people_page import PeoplePage
-from app.theme import theme_qss, apply_dark_titlebar
+from app.theme import apply_dark_titlebar, theme_qss
 
 logger = logging.getLogger(__name__)
 
@@ -40,12 +46,16 @@ class MainWindow(FluentWindow):
 
     def __init__(self):
         super().__init__()
+        # Отложенная инициализация БД: миграции, проверка целостности и бэкапы
+        # выполняются в фоне, чтобы повреждённая или медленная БД не «вешала»
+        # окно при запуске. Страницы модулей получают тот же объект DatabaseManager.
+        self.db = self._init_database()
         self.setWindowTitle("Учет людей и документов")
         self.setGeometry(100, 100, 1320, 800)
         # Страницы модулей имеют разные минимальные размеры — фиксируем минимум
         # окна, чтобы при переключении вкладок окно не «прыгало» по размеру.
         self.setMinimumSize(1100, 700)
-        self.db = DatabaseManager()
+        self._db_ready = False
         self.settings = QSettings("PersonDB", "UI")
         self.current_theme = self.settings.value("theme", "dark")
 
@@ -65,6 +75,26 @@ class MainWindow(FluentWindow):
         self._update_theme_btn_text()
 
     # ---------- Реестр модулей ----------
+
+    def _init_database(self) -> DatabaseManager:
+        """Создаёт DatabaseManager без блокировки UI.
+
+        Схема создаётся/обновляется асинхронно через QTimer сразу после
+        отрисовки окна. Модули используют один и тот же объект: к моменту,
+        когда пользователь начинает работать (открывает вкладки), миграции
+        и бэкапы уже выполнены.
+        """
+        db = DatabaseManager(init_immediately=False)
+        QTimer.singleShot(100, self._complete_db_init)
+        return db
+
+    def _complete_db_init(self) -> None:
+        """Завершает отложенную инициализацию БД и обновляет активные модули."""
+        self.db.init()
+        self._db_ready = True
+        if self.people_interface is not None:
+            self.people_interface.load_people()
+        self._apply_mail_autocheck()
 
     @classmethod
     def module_keys(cls):
@@ -126,7 +156,8 @@ class MainWindow(FluentWindow):
             position=NavigationItemPosition.BOTTOM, tooltip="Настройки приложения и модулей"
         )
 
-        self._apply_mail_autocheck()
+        if self._db_ready:
+            self._apply_mail_autocheck()
 
     def _create_module_page(self, key):
         """Создаёт страницу модуля (или возвращает уже созданную)."""
@@ -139,7 +170,8 @@ class MainWindow(FluentWindow):
             page.settingsRequested.connect(self.open_app_settings)
             page.themeRequested.connect(self.toggle_theme)
             self.people_interface = page
-            page.load_people()
+            if self._db_ready:
+                page.load_people()
         elif key == "scheduleInterface":
             page = LazyPage(self._create_schedule_page)
             self.schedule_interface = page

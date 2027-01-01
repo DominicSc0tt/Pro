@@ -15,6 +15,11 @@ from app.core.paths import BACKUP_DIR, DB_PATH
 
 logger = logging.getLogger(__name__)
 
+# Имена таблиц и колонок, которые разрешено подставлять в SQL (whitelist).
+# Схема неизменна, поэтому динамический SQL собирается только из констант и
+# проверенных идентификаторов — значения всегда передаются параметрами.
+_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
 # Стартовый список должностей (таблица positions). Редактируется в диалоге
 # «Должности» (карточка человека, нормы должностей); карточка импортирует его
 # как POSITIONS = ("",) + DEFAULT_POSITIONS.
@@ -44,17 +49,45 @@ class DatabaseManager:
         "education_level", "education_institution", "education_specialty", "education_year",
     )
 
-    def __init__(self, db_path: str = DB_PATH):
+    def __init__(self, db_path: str = DB_PATH, init_immediately: bool = True):
         self.db_path = db_path
         # Сколько записей переведено миграцией Р→Я / О→ОТ (для InfoBar в UI).
         self.shift_migration_count = 0
+        if init_immediately:
+            self.init()
+
+    def init(self) -> None:
+        """Создаёт/обновляет схему, делает бэкапы и проверяет целостность.
+
+        Вызывается сразу в конструкторе (по умолчанию) либо отложенно — из
+        MainWindow через QTimer, чтобы запуск окна не блокировался. Метод
+        идемпотентен и безопасен для повторного вызова.
+        """
         self._init_tables()
+        # Копия «до миграции» создаётся раньше самой миграции: если обновление
+        # схемы прервётся, у пользователя останется рабочая база со старым
+        # состоянием. Ежедневная копия при запуске делается уже после миграции.
+        if self.db_path != ":memory:" and not self._is_temp_db_path(self.db_path):
+            self.backup_before_migration()
         self._migrate()
         self._check_integrity()
         # Ежедневная резервная копия при запуске: временные БД (автотесты,
         # черновики в temp) пропускаем, чтобы не плодить копии.
         if self.db_path != ":memory:" and not self._is_temp_db_path(self.db_path):
             self.auto_backup_database()
+
+    @staticmethod
+    def _quote_ident(name: str) -> str:
+        """Проверяет имя таблицы/колонки и возвращает его в кавычках для SQL.
+
+        В SQL подставляются только имена из констант этого модуля, но проверка
+        регэкспом делает это правило явным: любое «неожиданное» имя (пробел,
+        кавычка, точка с запятой) приводит к ValueError, а не к подстановке
+        произвольного текста в запрос.
+        """
+        if not _IDENT_RE.match(str(name or "")):
+            raise ValueError(f"Недопустимое имя идентификатора SQL: {name!r}")
+        return f'"{name}"'
 
     def connect(self):
         conn = sqlite3.connect(self.db_path, timeout=10)
@@ -215,7 +248,8 @@ class DatabaseManager:
                 cols = {r[1] for r in conn.execute("PRAGMA table_info(people)").fetchall()}
                 for col in ("hire_date", "position_date"):
                     if col not in cols:
-                        conn.execute(f"ALTER TABLE people ADD COLUMN {col} TEXT")
+                        conn.execute(
+                            f"ALTER TABLE people ADD COLUMN {self._quote_ident(col)} TEXT")
             if version < 2:
                 # Уникальность (person_id, day) уже задана в схеме таблицы,
                 # отдельный индекс только замедляет запись.
@@ -225,7 +259,8 @@ class DatabaseManager:
                 cols = {r[1] for r in conn.execute("PRAGMA table_info(people)").fetchall()}
                 for col in self.PERSON_DETAIL_COLUMNS:
                     if col not in cols:
-                        conn.execute(f"ALTER TABLE people ADD COLUMN {col} TEXT")
+                        conn.execute(
+                            f"ALTER TABLE people ADD COLUMN {self._quote_ident(col)} TEXT")
             if version < 4:
                 # Табельные коды смен (v4): Р → Я, О → ОТ (В и Б не меняются).
                 # Флаг в schedule_settings страхует от повторного UPDATE,
@@ -278,19 +313,21 @@ class DatabaseManager:
                 # Отпуск (v7): основной, дополнительные дни, вредность, ненормированный день.
                 cols = {r[1] for r in conn.execute("PRAGMA table_info(people)").fetchall()}
                 for col, ddl in (
-                    ("vacation_days", "vacation_days INTEGER DEFAULT 28"),
-                    ("extra_vacation_days", "extra_vacation_days INTEGER DEFAULT 0"),
-                    ("harmful_work", "harmful_work TEXT"),
-                    ("irregular_hours", "irregular_hours TEXT"),
+                    ("vacation_days", "INTEGER DEFAULT 28"),
+                    ("extra_vacation_days", "INTEGER DEFAULT 0"),
+                    ("harmful_work", "TEXT"),
+                    ("irregular_hours", "TEXT"),
                 ):
                     if col not in cols:
-                        conn.execute(f"ALTER TABLE people ADD COLUMN {ddl}")
+                        conn.execute(
+                            f"ALTER TABLE people ADD COLUMN {self._quote_ident(col)} {ddl}")
             if version < 8:
                 # Перевод полей «Вредность» и «Ненормированный рабочий день» в строковый формат (v8):
                 # убираем числовые значения 0 от v7, чтобы в текстовых полях не появлялся «0».
                 for col in ("harmful_work", "irregular_hours"):
-                    conn.execute(f"UPDATE people SET {col} = '' WHERE {col} = 0 OR {col} = '0'")
-                    conn.execute(f"UPDATE people SET {col} = 'Да' WHERE {col} = 1 OR {col} = '1'")
+                    ident = self._quote_ident(col)
+                    conn.execute(f"UPDATE people SET {ident} = '' WHERE {ident} = 0 OR {ident} = '0'")
+                    conn.execute(f"UPDATE people SET {ident} = 'Да' WHERE {ident} = 1 OR {ident} = '1'")
             if version < 9:
                 # График отпусков (v9): периоды отпусков личного состава.
                 conn.executescript("""
@@ -315,7 +352,9 @@ class DatabaseManager:
                 cols = {r[1] for r in conn.execute("PRAGMA table_info(vacations)").fetchall()}
                 for col in ("main_days", "harmful_days", "extra_days", "irregular_days"):
                     if col not in cols:
-                        conn.execute(f"ALTER TABLE vacations ADD COLUMN {col} INTEGER DEFAULT 0")
+                        conn.execute(
+                            f"ALTER TABLE vacations ADD COLUMN {self._quote_ident(col)} "
+                            "INTEGER DEFAULT 0")
                 # Перенос старых записей (где суммы 0): длительность в основной/доп.
                 rows = conn.execute(
                     "SELECT id, start_date, end_date, COALESCE(vacation_type, 'Основной'), "
@@ -423,6 +462,66 @@ class DatabaseManager:
             return os.path.commonpath([real, tmp_root]) == tmp_root
         except (ValueError, OSError):
             return False
+
+    def _schema_version(self) -> int:
+        """Версия схемы БД из PRAGMA user_version (0 — база ещё без миграций)."""
+        if not self.db_path or self.db_path == ":memory:":
+            return 0
+        try:
+            conn = sqlite3.connect(self.db_path, timeout=10)
+        except sqlite3.Error:
+            logger.exception("Не удалось открыть БД для чтения версии схемы: %s", self.db_path)
+            return 0
+        try:
+            return int(conn.execute("PRAGMA user_version").fetchone()[0])
+        except sqlite3.Error:
+            logger.exception("Не удалось прочитать PRAGMA user_version")
+            return 0
+        finally:
+            conn.close()
+
+    def backup_before_migration(self, backup_dir: str = BACKUP_DIR) -> str | None:
+        """Копия БД перед обновлением схемы (``backups/database_before_migration.db``).
+
+        Копия делается встроенным механизмом SQLite (``source.backup(target)``),
+        поэтому согласована даже при журнале WAL. Создаётся только если файл БД
+        существует и его версия схемы меньше ``SCHEMA_VERSION`` — то есть
+        миграция действительно будет выполняться.
+
+        Файл один и перезаписывается при каждом обновлении: список копий не
+        растёт, а откат всегда возможен на состояние «до последней миграции».
+
+        Возвращает путь к копии либо None (новая БД, актуальная версия, ошибка).
+        """
+        try:
+            if (not self.db_path or self.db_path == ":memory:"
+                    or not os.path.isfile(self.db_path)
+                    or os.path.getsize(self.db_path) == 0):
+                return None
+            version = self._schema_version()
+            if version == 0 or version >= self.SCHEMA_VERSION:
+                return None
+            os.makedirs(backup_dir, exist_ok=True)
+            target = os.path.join(backup_dir, "database_before_migration.db")
+            temp_target = target + ".tmp"
+            src_conn = sqlite3.connect(self.db_path, timeout=10)
+            try:
+                dst_conn = sqlite3.connect(temp_target)
+                try:
+                    src_conn.backup(dst_conn)
+                finally:
+                    dst_conn.close()
+            finally:
+                src_conn.close()
+            os.replace(temp_target, target)
+            logger.info(
+                "Перед миграцией схемы v%d→v%d создана копия БД: %s",
+                version, self.SCHEMA_VERSION, target,
+            )
+            return target
+        except Exception:
+            logger.exception("Не удалось создать копию БД перед миграцией")
+            return None
 
     def auto_backup_database(self, backup_dir: str = BACKUP_DIR,
                              keep_last: int = 7) -> str | None:
@@ -571,15 +670,16 @@ class DatabaseManager:
         cols = ("id", "surname", "name", "patronymic", "birth_date", "phone", "email", "notes",
                 "hire_date", "position_date", "position") + self.PERSON_DETAIL_COLUMNS + (
             "vacation_days", "extra_vacation_days", "harmful_work", "irregular_hours")
+        quoted = ", ".join(self._quote_ident(c) for c in cols)
         with self.session() as conn:
             return conn.execute(
-                f"SELECT {', '.join(cols)} FROM people WHERE id = ?",
+                f"SELECT {quoted} FROM people WHERE id = ?",
                 (person_id,)
             ).fetchone()
 
     def get_person_details(self, person_id: int) -> dict[str, str | None]:
         """Паспорт, ИНН, СНИЛС, образование — словарём {колонка: значение}."""
-        cols = ", ".join(self.PERSON_DETAIL_COLUMNS)
+        cols = ", ".join(self._quote_ident(c) for c in self.PERSON_DETAIL_COLUMNS)
         with self.session() as conn:
             row = conn.execute(f"SELECT {cols} FROM people WHERE id = ?", (person_id,)).fetchone()
         return dict(zip(self.PERSON_DETAIL_COLUMNS, row)) if row else {}
@@ -589,7 +689,7 @@ class DatabaseManager:
         cols = [c for c in self.PERSON_DETAIL_COLUMNS if c in details]
         if not cols:
             return
-        assignments = ", ".join(f"{c} = ?" for c in cols)
+        assignments = ", ".join(f"{self._quote_ident(c)} = ?" for c in cols)
         with self.session() as conn:
             conn.execute(
                 f"UPDATE people SET {assignments} WHERE id = ?",
@@ -678,8 +778,13 @@ class DatabaseManager:
                 ("children", "person_id"), ("shifts", "person_id"),
                 ("vacations", "person_id"), ("phones", "person_id"),
             ):
+                table_ident = self._quote_ident(table)
+                col_ident = self._quote_ident(col)
                 for old, new in mapping.items():
-                    conn.execute(f"UPDATE {table} SET {col} = ? WHERE {col} = ?", (new, old))
+                    conn.execute(
+                        f"UPDATE {table_ident} SET {col_ident} = ? WHERE {col_ident} = ?",
+                        (new, old),
+                    )
             # Идём по возрастанию: целевой (меньший) номер уже освобождён.
             for old, new in mapping.items():
                 conn.execute("UPDATE people SET id = ? WHERE id = ?", (new, old))
@@ -1136,8 +1241,9 @@ class DatabaseManager:
         Пароли (``password``, ``web_password``) хранятся в системном
         хранилище Windows через keyring (сервис «PersonDB»). Старые открытые
         пароли из таблицы ``mail_settings`` при первом чтении переносятся
-        в keyring и очищаются в БД. Если keyring недоступен — настройки
-        читаются по-старому, включая пароли из БД.
+        в keyring и очищаются в БД. Если keyring недоступен — пароль
+        читается из БД, где он лежит в зашифрованном виде (DPAPI); открытый
+        текст, оставшийся от старых версий, при чтении зашифровывается.
         """
         with self.session() as conn:
             settings = {k: v for k, v in conn.execute("SELECT key, value FROM mail_settings").fetchall()}
@@ -1157,8 +1263,8 @@ class DatabaseManager:
                             cleared_keys.append(key)
                             logger.info("Пароль '%s' перенесён из mail_settings в keyring", key)
                         else:
-                            # keyring не принял значение — оставляем в БД как было
-                            settings[key] = db_value
+                            # keyring не принял значение — читаем зашифрованное из БД
+                            settings[key] = secure_store.open_from_db(db_value)
                             continue
                     settings[key] = keyring_value or ""
 
@@ -1167,6 +1273,24 @@ class DatabaseManager:
                         "INSERT OR REPLACE INTO mail_settings (key, value) VALUES (?, ?)",
                         [(key, "") for key in cleared_keys],
                     )
+                return settings
+
+            # keyring недоступен: пароли в БД зашифрованы DPAPI.
+            # Открытый текст старых версий (без префикса) шифруем на месте.
+            reencrypted = []
+            for key in secure_store.SECRET_KEYS:
+                raw = settings.get(key) or ""
+                settings[key] = secure_store.open_from_db(raw)
+                if raw and not secure_store.is_sealed(raw):
+                    sealed = secure_store.seal_for_db(settings[key])
+                    if sealed:
+                        reencrypted.append((key, sealed))
+            if reencrypted:
+                conn.executemany(
+                    "INSERT OR REPLACE INTO mail_settings (key, value) VALUES (?, ?)",
+                    reencrypted,
+                )
+                logger.info("Открытые пароли почты в mail_settings зашифрованы (DPAPI)")
 
             return settings
 
@@ -1175,7 +1299,8 @@ class DatabaseManager:
 
         Пароли пишутся в keyring (сервис «PersonDB»), а в таблицу
         ``mail_settings`` вместо них сохраняется пустая строка. Если keyring
-        недоступен — пароли сохраняются в БД как раньше.
+        недоступен — пароли сохраняются в БД в зашифрованном виде (DPAPI);
+        открытым текстом пароли в БД не пишутся никогда.
         """
         db_settings = []
         for k, v in settings.items():
@@ -1183,7 +1308,9 @@ class DatabaseManager:
             if k in secure_store.SECRET_KEYS:
                 if secure_store.set_secret(k, value):
                     value = ""
-                # иначе fallback: keyring недоступен — храним в БД как раньше
+                else:
+                    # keyring недоступен — в БД только зашифрованным (DPAPI)
+                    value = secure_store.seal_for_db(value)
             db_settings.append((k, value))
 
         with self.session() as conn:
