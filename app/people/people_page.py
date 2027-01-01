@@ -4,6 +4,7 @@ import os
 import shutil
 
 from PyQt6.QtCore import Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (
     QWidget, QTableWidget, QTableWidgetItem, QLabel, QVBoxLayout, QHBoxLayout,
     QComboBox, QFileDialog, QSplitter, QHeaderView, QAbstractItemView,
@@ -18,7 +19,8 @@ from app.flow_layout import FlowLayout
 from app.core.database import DatabaseManager
 from app.core.file_manager import copy_file_to_storage, open_file, delete_file, resolve_path
 from app.people.people_utils import (
-    calculate_age, calculate_service, format_date_display, format_phone, service_months, plural
+    calculate_age, calculate_service, format_date_display, format_phone, service_months, plural,
+    has_pension_service, is_birthday_this_month, upcoming_jubilee_age,
 )
 from app.people.person_card_dialog import PersonCardDialog
 
@@ -245,6 +247,11 @@ class PeoplePage(QWidget):
         self.has_docs_combo = QComboBox()
         self.has_docs_combo.addItems(["Все", "Только с документами", "Без документов"])
         self.has_docs_combo.currentIndexChanged.connect(self.load_people)
+        # События: дни рождения, юбилеи и выслуга (подсветка строк в таблице).
+        self.event_combo = QComboBox()
+        self.event_combo.addItems([
+            "Все", "Именинники месяца", "Юбиляры года", "Выслуга ≥ 20 лет"])
+        self.event_combo.currentIndexChanged.connect(self.load_people)
         self.birth_year_start = LineEdit()
         self.birth_year_start.setPlaceholderText("Год от")
         self.birth_year_start.setMaximumWidth(70)
@@ -261,6 +268,8 @@ class PeoplePage(QWidget):
         layout.addWidget(self.category_combo)
         layout.addWidget(QLabel("Документы:"))
         layout.addWidget(self.has_docs_combo)
+        layout.addWidget(QLabel("События:"))
+        layout.addWidget(self.event_combo)
         layout.addWidget(QLabel("Год рождения:"))
         layout.addWidget(self.birth_year_start)
         layout.addWidget(self.birth_year_end)
@@ -271,6 +280,7 @@ class PeoplePage(QWidget):
         self.search_line.clear()
         self.category_combo.setCurrentIndex(0)
         self.has_docs_combo.setCurrentIndex(0)
+        self.event_combo.setCurrentIndex(0)
         self.birth_year_start.clear()
         self.birth_year_end.clear()
         self.load_people()
@@ -359,6 +369,7 @@ class PeoplePage(QWidget):
         y2 = self.birth_year_end.text().strip()
         y1_int = int(y1) if y1.isdigit() else None
         y2_int = int(y2) if y2.isdigit() else None
+        event = self.event_combo.currentText()
 
         filtered, total_docs = [], 0
         for r in rows:
@@ -376,6 +387,12 @@ class PeoplePage(QWidget):
             if y1_int is not None and birth_year is not None and birth_year < y1_int:
                 continue
             if y2_int is not None and birth_year is not None and birth_year > y2_int:
+                continue
+            if event == "Именинники месяца" and not is_birthday_this_month(birth_date):
+                continue
+            if event == "Юбиляры года" and upcoming_jubilee_age(birth_date) is None:
+                continue
+            if event == "Выслуга ≥ 20 лет" and not has_pension_service(hire_date):
                 continue
             pfields = fields_map.get(pid, {})
             if search:
@@ -409,7 +426,18 @@ class PeoplePage(QWidget):
                 it0 = NumericTableWidgetItem(str(pid))
                 it0.setData(Qt.ItemDataRole.UserRole, pid)
                 table.setItem(i, 0, it0)
-                table.setItem(i, 4, QTableWidgetItem(format_date_display(birth_date)))
+                it_birth = QTableWidgetItem(format_date_display(birth_date))
+                birth_tips = []
+                if is_birthday_this_month(birth_date):
+                    it_birth.setBackground(QColor(46, 125, 50, 65))   # мягкий зелёный
+                    birth_tips.append("🎂 День рождения в этом месяце")
+                jubilee = upcoming_jubilee_age(birth_date)
+                if jubilee is not None:
+                    it_birth.setBackground(QColor(198, 160, 20, 65))  # мягкий золотистый
+                    birth_tips.append(f"🎉 Юбилей в этом году: {jubilee} лет")
+                if birth_tips:
+                    it_birth.setToolTip("\n".join(birth_tips))
+                table.setItem(i, 4, it_birth)
                 age = calculate_age(birth_date)
                 ita = NumericTableWidgetItem(age)
                 ita.setData(Qt.ItemDataRole.UserRole, int(age) if age.isdigit() else -1)
@@ -418,6 +446,9 @@ class PeoplePage(QWidget):
                 svc = calculate_service(hire_date)
                 its = NumericTableWidgetItem(svc)
                 its.setData(Qt.ItemDataRole.UserRole, service_months(hire_date) if svc else -1)
+                if has_pension_service(hire_date):
+                    its.setBackground(QColor(0, 120, 150, 65))        # мягкий бирюзовый
+                    its.setToolTip("Выслуга 20+ лет")
                 table.setItem(i, 7, its)
                 table.setItem(i, 8, QTableWidgetItem(format_date_display(position_date)))
                 psvc = calculate_service(position_date)
@@ -440,7 +471,9 @@ class PeoplePage(QWidget):
                     for c in range(table.columnCount()):
                         itct = table.item(i, c)
                         if itct:
-                            itct.setToolTip(tip)
+                            # Не затираем подсказки ячеек (день рождения, выслуга…).
+                            old_tip = itct.toolTip()
+                            itct.setToolTip(f"{old_tip}\n{tip}" if old_tip else tip)
         finally:
             table.setSortingEnabled(True)
             self._apply_saved_sort()

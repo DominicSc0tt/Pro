@@ -19,7 +19,8 @@ from PyQt6.QtGui import QColor, QPainter, QPen, QBrush, QPainterPath, QShowEvent
 from PyQt6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QTabWidget, QTableWidget, QTableWidgetItem,
     QLabel, QComboBox, QSpinBox, QSplitter, QHeaderView, QAbstractItemView,
-    QGroupBox, QStyledItemDelegate, QScrollArea, QFrame, QSizePolicy, QStatusBar, QCheckBox
+    QGroupBox, QStyledItemDelegate, QScrollArea, QFrame, QSizePolicy, QStatusBar, QCheckBox,
+    QFileDialog
 )
 from qfluentwidgets import (
     PushButton, PrimaryPushButton, SearchLineEdit, InfoBar, InfoBarPosition,
@@ -36,6 +37,9 @@ from app.vacation.vacation_dialog import (
     BUSINESS_TRIP_TYPE, BusinessTripDialog, VACATION_COLORS, VacationPeriodDialog,
     days_between_iso, days_in_year_for_period, dominant_vacation_type,
     parse_days_limit, vacation_end_date,
+)
+from app.vacation.vacation_export import (
+    VACATION_TEMPLATE_KEY, generate_vacation_report,
 )
 
 logger = logging.getLogger(__name__)
@@ -481,12 +485,19 @@ class VacationSchedulePage(QWidget):
         doc_btns = FlowLayout(self.doc_btns_widget, h_spacing=6, v_spacing=6)
         self.btn_edit_card = PushButton(FIF.EDIT, "Редактировать период")
         self.btn_del_card = PushButton(FIF.DELETE, "Удалить период")
+        self.btn_print_report = PushButton(FIF.DOCUMENT, "Рапорт (Word)")
+        self.btn_print_report.setToolTip(
+            "Сформировать рапорт/заявление на отпуск по шаблону Word (.docx) "
+            "для выбранного периода (командировки не печатаются)")
         self.btn_edit_card.setEnabled(False)
         self.btn_del_card.setEnabled(False)
+        self.btn_print_report.setEnabled(False)
         self.btn_edit_card.clicked.connect(self.edit_period)
         self.btn_del_card.clicked.connect(self.delete_period)
+        self.btn_print_report.clicked.connect(self.export_vacation_report)
         doc_btns.addWidget(self.btn_edit_card)
         doc_btns.addWidget(self.btn_del_card)
+        doc_btns.addWidget(self.btn_print_report)
         periods_layout.addWidget(self.doc_btns_widget)
 
         self.right_splitter.addWidget(info_group)
@@ -1275,6 +1286,7 @@ class VacationSchedulePage(QWidget):
             self.btn_delete_top.setEnabled(False)
             self.btn_edit_card.setEnabled(False)
             self.btn_del_card.setEnabled(False)
+            self.btn_print_report.setEnabled(False)
             self.periods_table.setRowCount(0)
             self.person_info_label.setText("Выберите человека в таблице слева,\nчтобы управлять его отпусками.")
             return
@@ -1342,6 +1354,21 @@ class VacationSchedulePage(QWidget):
         has_row = self.periods_table.currentRow() >= 0 and bool(self.periods_table.selectedItems())
         for b in (self.btn_edit_top, self.btn_delete_top, self.btn_edit_card, self.btn_del_card):
             b.setEnabled(has_row)
+        period = self._selected_period_data()
+        # Рапорт печатается только для отпуска: для командировки кнопка недоступна.
+        self.btn_print_report.setEnabled(
+            has_row and period is not None and not is_business_trip(period))
+
+    def _selected_period_data(self) -> tuple | None:
+        """Запись периода из выбранной строки таблицы периодов (или None)."""
+        row = self.periods_table.currentRow()
+        if row < 0 or not self.periods_table.selectedItems():
+            return None
+        item = self.periods_table.item(row, 0)
+        if item is None:
+            return None
+        data = item.data(Qt.ItemDataRole.UserRole)
+        return tuple(data) if data else None
 
     def _selected_person_fio(self) -> str:
         prow = self._person_row_by_id(self._selected_person_id)
@@ -1539,3 +1566,92 @@ class VacationSchedulePage(QWidget):
         if trip:
             self._clear_business_trip_shifts(self._selected_person_id, pdata[1], pdata[2])
         self.reload_all()
+
+    # ---------- Рапорт/заявление на отпуск (Word) ----------
+
+    def export_vacation_report(self) -> None:
+        """Рапорт на отпуск по шаблону Word (.docx) для выбранного периода.
+
+        Если шаблон не задан в настройках — предлагается выбрать файл разово
+        (путь сохраняется в настройки). Результат можно сразу открыть.
+        """
+        period = self._selected_period_data()
+        if period is None or self._selected_person_id is None or is_business_trip(period):
+            return
+
+        try:
+            template_path = (self.db.get_schedule_setting(VACATION_TEMPLATE_KEY, "") or "").strip()
+        except Exception:
+            template_path = ""
+        if not template_path or not os.path.isfile(template_path):
+            InfoBar.warning(
+                title="Шаблон рапорта",
+                content="Шаблон рапорта на отпуск не задан — выберите файл .docx. "
+                        "Метки шаблона перечислены в «Настройках приложения».",
+                orient=Qt.Orientation.Horizontal, isClosable=True,
+                position=InfoBarPosition.TOP, duration=5000, parent=self.window())
+            template_path, _ = QFileDialog.getOpenFileName(
+                self, "Выберите шаблон рапорта на отпуск",
+                os.path.dirname(template_path) if template_path else "",
+                "Документ Word (*.docx)")
+            if not template_path:
+                return
+            if not (self.db.get_schedule_setting(VACATION_TEMPLATE_KEY, "") or "").strip():
+                self.db.set_schedule_setting(VACATION_TEMPLATE_KEY, template_path)
+                InfoBar.success(
+                    title="Шаблон сохранён",
+                    content="Путь к шаблону рапорта записан в настройки приложения.",
+                    orient=Qt.Orientation.Horizontal, isClosable=True,
+                    position=InfoBarPosition.TOP, duration=3000, parent=self.window())
+
+        prow = self._person_row_by_id(self._selected_person_id)
+        surname = (prow[1] if prow else "") or "сотрудник"
+        default_name = f"Рапорт_отпуск_{surname}_{str(period[1])[:10]}.docx"
+        start_dir = os.path.dirname(template_path) or os.path.expanduser("~")
+        output_path, _ = QFileDialog.getSaveFileName(
+            self, "Сохранить рапорт на отпуск",
+            os.path.join(start_dir, default_name), "Документ Word (*.docx)")
+        if not output_path:
+            return
+        if not os.path.splitext(output_path)[1]:
+            output_path += ".docx"
+
+        try:
+            unknown = generate_vacation_report(
+                self.db, self._selected_person_id, period, template_path, output_path)
+        except Exception as error:
+            logger.exception("Не удалось сформировать рапорт на отпуск")
+            InfoBar.error(
+                title="Ошибка", content=str(error) or "не удалось сформировать рапорт",
+                orient=Qt.Orientation.Horizontal, isClosable=True,
+                position=InfoBarPosition.TOP, duration=5000, parent=self.window())
+            return
+
+        self.status_label.setText(f"Рапорт сохранён: {output_path}")
+        InfoBar.success(
+            title="Рапорт сформирован",
+            content=f"Файл: {output_path}",
+            orient=Qt.Orientation.Horizontal, isClosable=True,
+            position=InfoBarPosition.TOP, duration=4000, parent=self.window())
+        if unknown:
+            InfoBar.warning(
+                title="Неизвестные метки шаблона",
+                content="Не найдены значения для меток: " + ", ".join(sorted(unknown)),
+                orient=Qt.Orientation.Horizontal, isClosable=True,
+                position=InfoBarPosition.TOP, duration=5000, parent=self.window())
+
+        confirm = MessageBox(
+            "Рапорт на отпуск",
+            f"Файл сформирован:\n{output_path}\n\nОткрыть документ?",
+            self.window())
+        confirm.yesButton.setText("Открыть")
+        confirm.cancelButton.setText("Закрыть")
+        if not confirm.exec():
+            return
+        try:
+            os.startfile(os.path.normpath(output_path))
+        except Exception as error:
+            InfoBar.error(
+                title="Ошибка", content=f"Не удалось открыть файл: {error}",
+                orient=Qt.Orientation.Horizontal, isClosable=True,
+                position=InfoBarPosition.TOP, duration=4000, parent=self.window())

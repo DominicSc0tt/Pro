@@ -75,7 +75,8 @@ echo   2. Распакуйте его в папку без пробелов, н�
 echo   3. Запустите там Установка_на_новом_ПК.bat
 echo.
 echo В архив не входят, создаются заново на новом ПК: env\, .git\,
-echo armgs_session\, логи, кэш Python, папка 123\ и рабочие файлы Excel.
+echo armgs_session\, backups\ (ежедневные копии database.db), логи,
+echo кэш Python, папка 123\ и рабочие файлы Excel.
 echo.
 pause
 endlocal

@@ -2,12 +2,16 @@
 
 import json
 import logging
+import os
+import re
 import sqlite3
+import tempfile
 from contextlib import contextmanager
+from datetime import date
 from typing import Any
 
 from app.core import secure_store
-from app.core.paths import DB_PATH
+from app.core.paths import BACKUP_DIR, DB_PATH
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +51,10 @@ class DatabaseManager:
         self._init_tables()
         self._migrate()
         self._check_integrity()
+        # Ежедневная резервная копия при запуске: временные БД (автотесты,
+        # черновики в temp) пропускаем, чтобы не плодить копии.
+        if self.db_path != ":memory:" and not self._is_temp_db_path(self.db_path):
+            self.auto_backup_database()
 
     def connect(self):
         conn = sqlite3.connect(self.db_path, timeout=10)
@@ -405,6 +413,71 @@ class DatabaseManager:
         except Exception:
             logger.exception("Ошибка создания резервной копии")
             return False
+
+    @staticmethod
+    def _is_temp_db_path(db_path: str) -> bool:
+        """Путь к БД внутри системной папки временных файлов (автотесты, черновики)."""
+        try:
+            real = os.path.normcase(os.path.abspath(db_path))
+            tmp_root = os.path.normcase(os.path.abspath(tempfile.gettempdir()))
+            return os.path.commonpath([real, tmp_root]) == tmp_root
+        except (ValueError, OSError):
+            return False
+
+    def auto_backup_database(self, backup_dir: str = BACKUP_DIR,
+                             keep_last: int = 7) -> str | None:
+        """Ежедневная резервная копия БД (database_ГГГГ-ММ-ДД.db) с ротацией.
+
+        Копия создаётся встроенным механизмом SQLite (source.backup(target)):
+        при журнале WAL простое копирование файла может дать несогласованный
+        снимок. Ошибки только логируются — запуск приложения не прерывается.
+
+        Возвращает путь к созданной копии либо None: копия за сегодня уже есть,
+        БД отсутствует/пуста или произошла ошибка.
+        """
+        try:
+            os.makedirs(backup_dir, exist_ok=True)
+            target = os.path.join(
+                backup_dir, f"database_{date.today().isoformat()}.db")
+            if os.path.exists(target):
+                return None
+            if (not self.db_path or self.db_path == ":memory:"
+                    or not os.path.isfile(self.db_path)
+                    or os.path.getsize(self.db_path) == 0):
+                return None
+            src_conn = sqlite3.connect(self.db_path, timeout=10)
+            try:
+                dst_conn = sqlite3.connect(target)
+                try:
+                    src_conn.backup(dst_conn)
+                finally:
+                    dst_conn.close()
+            finally:
+                src_conn.close()
+            self._rotate_auto_backups(backup_dir, keep_last)
+            logger.info("Ежедневная резервная копия БД создана: %s", target)
+            return target
+        except Exception:
+            logger.exception("Не удалось создать ежедневную резервную копию БД")
+            return None
+
+    @staticmethod
+    def _rotate_auto_backups(backup_dir: str, keep_last: int) -> None:
+        """Оставляет только keep_last самых свежих копий database_ГГГГ-ММ-ДД.db."""
+        if keep_last < 1:
+            return
+        pattern = re.compile(r"^database_\d{4}-\d{2}-\d{2}\.db$")
+        try:
+            names = sorted(n for n in os.listdir(backup_dir) if pattern.match(n))
+        except OSError:
+            logger.exception("Не удалось прочитать папку резервных копий: %s", backup_dir)
+            return
+        for name in names[:-keep_last]:
+            try:
+                os.remove(os.path.join(backup_dir, name))
+                logger.info("Удалена старая резервная копия: %s", name)
+            except OSError:
+                logger.exception("Не удалось удалить старую резервную копию: %s", name)
 
     @staticmethod
     def _next_free_person_id(conn: sqlite3.Connection) -> int:

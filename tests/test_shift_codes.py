@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("PRO_HEADLESS", "1")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PyQt6.QtCore import QDate
+from PyQt6.QtCore import QDate, Qt
 
 from app.schedule.shift_codes import (
     CODES, PROTECTED_CODES, SHIFT_CODES, WORK_CODES, DEFAULT_WORK_CODE,
@@ -1651,6 +1651,52 @@ def test_fill_month_preserves_absence_codes():
     check(shifts.get((pid_crew, "2026-03-09")) == "Я", "09.03 (К1) — смена «Я»")
     check(shifts.get((pid_crew, "2026-03-02")) is None,
           "02.03 (К1) — день сдачи смены, «В» не ставится")
+    page.close()
+
+
+def test_schedule_double_click_opens_person_card():
+    """Двойной клик по ФИО открывает карточку сотрудника, по другим столбцам — нет."""
+    from app.schedule.schedule_page import ShiftSchedulePage
+    import app.people.person_card_dialog as person_card_module
+
+    get_app()
+    db_path = os.path.join(tempfile.mkdtemp(), "double_click.db")
+    db = DatabaseManager(db_path)
+    pid = db.add_person("Иванов", "Иван", "Иванович", position="Пожарный")
+
+    page = ShiftSchedulePage(None, db_path=db_path)
+    page._set_period(3, 2026)
+    fio_item = page.table.item(0, 0)
+    check(fio_item is not None and "Иванов" in fio_item.text(),
+          "строка сотрудника в графике смен")
+    check(fio_item.toolTip() == "Двойной клик — открыть карточку сотрудника",
+          f"подсказка в столбце ФИО: {fio_item.toolTip()!r}")
+
+    opened = []
+
+    class FakePersonCardDialog:
+        """Заглушка карточки: запоминает открытого человека, диалог «Отмена»."""
+
+        def __init__(self, db_, parent=None, person_data=None):
+            opened.append(person_data[0] if person_data else None)
+
+        def exec(self):
+            return 0
+
+    original = person_card_module.PersonCardDialog
+    person_card_module.PersonCardDialog = FakePersonCardDialog
+    try:
+        page._on_cell_double_clicked(0, 1)      # «Караул» — не ФИО
+        check(opened == [], f"клик по столбцу караула карточку не открывает: {opened}")
+        page._on_cell_double_clicked(0, 5)      # день месяца
+        check(opened == [], f"клик по дню месяца карточку не открывает: {opened}")
+        # Двойной клик по ФИО: person_id берётся из UserRole строки.
+        check(int(fio_item.data(Qt.ItemDataRole.UserRole)) == pid,
+              "в строке графика сохранён person_id")
+        page._on_cell_double_clicked(0, 0)
+        check(opened == [pid], f"клик по ФИО открывает карточку человека {pid}: {opened}")
+    finally:
+        person_card_module.PersonCardDialog = original
     page.close()
 
 

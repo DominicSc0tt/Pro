@@ -24,6 +24,10 @@ from app.vacation.vacation_dialog import (
     vacation_end_date,
 )
 from app.vacation.vacation_page import VacationSchedulePage, VacationTimelineDelegate
+from app.vacation.vacation_export import (
+    VACATION_PLACEHOLDER_HELP, VACATION_TEMPLATE_KEY, collect_vacation_values,
+    generate_vacation_report,
+)
 
 
 def check(cond, message):
@@ -392,6 +396,88 @@ def test_business_trip_in_vacation_schedule():
           f"12.06 (праздник) — «К» без часов: "
           f"{ws.cell(row=trow, column=day_first + 11).value!r}")
     page.close()
+
+
+def test_vacation_report_export():
+    """Рапорт на отпуск по шаблону Word: метки периода + метки карточки
+    сотрудника подставляются, для командировки формирование запрещено."""
+    get_app()
+    tmp_dir = tempfile.mkdtemp()
+    db = DatabaseManager(os.path.join(tmp_dir, "vac_report.db"))
+    pid = db.add_person("Петров", "Пётр", "Петрович", position="Командир отделения")
+    db.update_vacation_info(pid, 28, 3, "3 дн.", "")
+    vid = db.add_vacation(pid, "2026-06-01", "2026-06-18", "Основной", "Часть 1",
+                          main_days=14, harmful_days=3)
+    db.set_schedule_setting("subdivision", "50 ПСЧ")
+    period = next(p for p in db.get_person_vacations(pid, 2026) if p[0] == vid)
+
+    # Значения меток: карточка сотрудника + выбранный период отпуска.
+    values = collect_vacation_values(db, pid, period)
+    check(values["отпускначало"] == "01.06.2026", f"начало: {values.get('отпускначало')}")
+    check(values["отпускокончание"] == "18.06.2026", f"окончание: {values.get('отпускокончание')}")
+    check(values["отпускдней"] == "17",
+          f"всего дней 14 + 3 = 17: {values.get('отпускдней')}")
+    check(values["отпусккалендарныхдней"] == "18",
+          f"календарных дней: {values.get('отпусккалендарныхдней')}")
+    check(values["отпускосновнойдней"] == "14" and values["отпусквредностьдней"] == "3",
+          f"дни по видам: {values.get('отпускосновнойдней')} / {values.get('отпусквредностьдней')}")
+    check(values["отпусквид"] == "Основной" and values["отпускгод"] == "2026",
+          f"вид/год: {values.get('отпусквид')} / {values.get('отпускгод')}")
+    check(values["отпускпримечание"] == "Часть 1",
+          f"примечание: {values.get('отпускпримечание')}")
+    check(values["подразделение"] == "50 ПСЧ", f"подразделение: {values.get('подразделение')}")
+    check(values["фиородительный"] == "Петрова Петра Петровича",
+          f"ФИО в родительном падеже: {values.get('фиородительный')}")
+    check(values["должность"] == "Командир отделения",
+          f"должность: {values.get('должность')}")
+    check("{{ОтпускНачало}}" in VACATION_PLACEHOLDER_HELP, "подсказка: ОтпускНачало")
+
+    # Временный шаблон .docx с метками рапорта.
+    from docx import Document
+    template = os.path.join(tmp_dir, "report_template.docx")
+    tpl = Document()
+    tpl.add_paragraph("Начальнику {{Подразделение}}")
+    tpl.add_paragraph("от {{ФИОродительный}}, {{Должность}}")
+    tpl.add_paragraph("Прошу предоставить отпуск с {{ОтпускНачало}} по {{ОтпускОкончание}}")
+    tpl.add_paragraph("на {{ОтпускДней}} дней (осн. {{ОтпускОсновнойДней}}, "
+                      "вредн. {{ОтпускВредностьДней}})")
+    tpl.save(template)
+
+    output = os.path.join(tmp_dir, "Рапорт_отпуск_Петров_2026-06-01.docx")
+    unknown = generate_vacation_report(db, pid, period, template, output)
+    check(unknown == set(), f"неизвестные метки: {unknown}")
+    check(os.path.isfile(output) and os.path.getsize(output) > 0, "файл рапорта создан")
+
+    text = "\n".join(p.text for p in Document(output).paragraphs)
+    check("{{" not in text, f"все метки заменены: {text!r}")
+    check("Начальнику 50 ПСЧ" in text, f"подразделение в рапорте: {text!r}")
+    check("от Петрова Петра Петровича, Командир отделения" in text,
+          f"ФИО и должность в рапорте: {text!r}")
+    check("с 01.06.2026 по 18.06.2026" in text, f"даты отпуска: {text!r}")
+    check("на 17 дней (осн. 14, вредн. 3)" in text, f"дни отпуска: {text!r}")
+
+    # Командировка: рапорт на отпуск не формируется.
+    trip_id = db.add_vacation(pid, "2026-07-01", "2026-07-03", "Командировка", "",
+                              main_days=0, harmful_days=0, extra_days=0, irregular_days=0)
+    trip = next(p for p in db.get_person_vacations(pid, 2026) if p[0] == trip_id)
+    trip_output = os.path.join(tmp_dir, "trip_report.docx")
+    raised = False
+    try:
+        generate_vacation_report(db, pid, trip, template, trip_output)
+    except ValueError:
+        raised = True
+    check(raised, "для командировки generate_vacation_report выбрасывает ValueError")
+    check(not os.path.exists(trip_output), "файл рапорта для командировки не создаётся")
+
+    # Секция шаблона рапорта есть в «Настройках приложения» и сохраняется.
+    from app.dialogs import AppSettingsDialog
+    dlg = AppSettingsDialog(True, None, modules=[], added_keys=[], hidden_keys=[], db=db)
+    check(hasattr(dlg, "vacation_template_edit"), "в настройках есть шаблон рапорта")
+    check(dlg.vacation_template_edit.text() == "", "по умолчанию путь к шаблону пуст")
+    dlg.vacation_template_edit.setText(template)
+    dlg.accept()
+    check(db.get_schedule_setting(VACATION_TEMPLATE_KEY, "") == template,
+          "путь к шаблону рапорта сохранён в настройках")
 
 
 def test_action_buttons_flow_layout():

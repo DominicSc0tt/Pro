@@ -328,6 +328,7 @@ class ShiftSchedulePage(ScheduleCrewMixin, QWidget):
         self.table.verticalHeader().setVisible(False)
         self.table.verticalHeader().setDefaultSectionSize(34)
         self.table.cellClicked.connect(self.cycle_cell)
+        self.table.cellDoubleClicked.connect(self._on_cell_double_clicked)
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._show_shift_menu)
         layout.addWidget(self.table, 1)
@@ -706,6 +707,7 @@ class ShiftSchedulePage(ScheduleCrewMixin, QWidget):
             fio = " ".join(x for x in (sur, nm, pat) if x)
             it = QTableWidgetItem(fio)
             it.setData(Qt.ItemDataRole.UserRole, pid)
+            it.setToolTip("Двойной клик — открыть карточку сотрудника")
             self.table.setItem(i, 0, it)
             crew = crews.get(pid, "")
             crew_item = QTableWidgetItem(crew)
@@ -741,6 +743,34 @@ class ShiftSchedulePage(ScheduleCrewMixin, QWidget):
             self._set_norm_cells(i, norm_col, dev_col,
                                  positions_map.get(pid, ""), fact_hours)
         self.table.setUpdatesEnabled(True)
+
+    def _on_cell_double_clicked(self, row: int, col: int) -> None:
+        """Двойной клик по ФИО открывает карточку сотрудника.
+
+        После сохранения карточки график перечитывается (ФИО, должность,
+        караул, отпуск), а вкладка «Люди» — обновляется, если она загружена.
+        """
+        if col != 0:
+            return
+        item = self.table.item(row, 0)
+        if item is None:
+            return
+        person_id = item.data(Qt.ItemDataRole.UserRole)
+        if person_id is None:
+            return
+        person = self.db.get_person(int(person_id))
+        if not person:
+            return
+
+        from app.people.person_card_dialog import PersonCardDialog
+        dlg = PersonCardDialog(self.db, self.window(), person)
+        if not dlg.exec():
+            return
+
+        self.load_schedule()
+        people_page = getattr(self.window(), "people_interface", None)
+        if people_page is not None and hasattr(people_page, "load_people"):
+            people_page.load_people()
 
     def cycle_cell(self, row: int, col: int) -> None:
         if col == 0 or col >= self.table.columnCount() - 4:

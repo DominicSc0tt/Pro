@@ -165,6 +165,32 @@ class AppSettingsDialog(QDialog):
             template_layout.addWidget(btn_browse)
             layout.addWidget(template_group)
 
+            # ---------- Шаблон рапорта на отпуск (Word) ----------
+            from app.vacation.vacation_export import (
+                VACATION_PLACEHOLDER_HELP, VACATION_TEMPLATE_KEY)
+            vacation_group = QGroupBox("Шаблон рапорта на отпуск (.docx)")
+            vacation_layout = QVBoxLayout(vacation_group)
+            vacation_row = QHBoxLayout()
+            vacation_row.addWidget(QLabel("Файл-шаблон рапорта:"))
+            self.vacation_template_edit = LineEdit(self)
+            self.vacation_template_edit.setPlaceholderText(
+                "Путь к .docx шаблону рапорта (например, образец рапорта на отпуск)")
+            try:
+                cur_vacation = self.db.get_schedule_setting(VACATION_TEMPLATE_KEY, "")
+            except Exception:
+                cur_vacation = ""
+            self.vacation_template_edit.setText(cur_vacation or "")
+            vacation_row.addWidget(self.vacation_template_edit)
+            btn_vacation_browse = PushButton(FIF.FOLDER, "Выбрать")
+            btn_vacation_browse.clicked.connect(self._browse_vacation_template)
+            vacation_row.addWidget(btn_vacation_browse)
+            vacation_layout.addLayout(vacation_row)
+            vacation_hint = QLabel(VACATION_PLACEHOLDER_HELP)
+            vacation_hint.setWordWrap(True)
+            vacation_hint.setStyleSheet("color: gray; font-size: 10pt;")
+            vacation_layout.addWidget(vacation_hint)
+            layout.addWidget(vacation_group)
+
             # ---------- Табель: подразделение и часть ----------
             from app.schedule.timesheet_export import (
                 SUBDIVISION_SETTING_KEY, PART_SETTING_KEY)
@@ -275,6 +301,13 @@ class AppSettingsDialog(QDialog):
         if path:
             self.template_path_edit.setText(path)
 
+    def _browse_vacation_template(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Выбрать шаблон рапорта на отпуск", "", "Документ Word (*.docx)"
+        )
+        if path:
+            self.vacation_template_edit.setText(path)
+
     def accept(self):
         added, _hidden = self.get_modules_config()
         if self._modules and not added:
@@ -295,6 +328,10 @@ class AppSettingsDialog(QDialog):
                 if hasattr(self, "part_edit"):
                     self.db.set_schedule_setting(
                         PART_SETTING_KEY, self.part_edit.text().strip())
+                if hasattr(self, "vacation_template_edit"):
+                    from app.vacation.vacation_export import VACATION_TEMPLATE_KEY
+                    self.db.set_schedule_setting(
+                        VACATION_TEMPLATE_KEY, self.vacation_template_edit.text().strip())
             except Exception:
                 pass
         super().accept()

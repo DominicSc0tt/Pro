@@ -84,6 +84,45 @@ def service_months(hire_date_str):
     return None
 
 
+def is_birthday_this_month(birth_date_str: str, today: date | None = None) -> bool:
+    """True, если день рождения приходится на текущий месяц (год не важен)."""
+    if not birth_date_str:
+        return False
+    today = today or date.today()
+    for fmt in ("%Y-%m-%d", "%d.%m.%Y"):
+        try:
+            birth = datetime.strptime(str(birth_date_str)[:10], fmt).date()
+        except ValueError:
+            continue
+        return birth.month == today.month
+    return False
+
+
+def upcoming_jubilee_age(birth_date_str: str, year: int | None = None) -> int | None:
+    """Круглый возраст (25, 30, 35…), который человеку исполняется в году year.
+
+    Юбилей — возраст от 20 лет, кратный 5. Если в этом году круглой даты нет
+    (или дата рождения не заполнена/некорректна), возвращается None.
+    """
+    if not birth_date_str:
+        return None
+    year = year or date.today().year
+    for fmt in ("%Y-%m-%d", "%d.%m.%Y"):
+        try:
+            birth = datetime.strptime(str(birth_date_str)[:10], fmt).date()
+        except ValueError:
+            continue
+        age = year - birth.year
+        return age if age >= 20 and age % 5 == 0 else None
+    return None
+
+
+def has_pension_service(hire_date_str: str, min_years: int = 20) -> bool:
+    """True, если стаж от даты устройства достиг min_years лет (выслуга 20 лет)."""
+    months = service_months(hire_date_str)
+    return months is not None and months >= int(min_years) * 12
+
+
 def calculate_service(hire_date_str: str) -> str:
     """Стаж в виде «N лет M месяцев» (или пустая строка)."""
     total = service_months(hire_date_str)

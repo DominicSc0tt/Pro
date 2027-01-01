@@ -23,5 +23,7 @@ def _detect_base_dir() -> str:
 
 BASE_DIR = _detect_base_dir()
 DB_PATH = os.path.join(BASE_DIR, "database.db")
+# Ежедневные резервные копии БД (database_ГГГГ-ММ-ДД.db) — рядом с приложением.
+BACKUP_DIR = os.path.join(BASE_DIR, "backups")
 STORAGE_DIR = os.path.join(BASE_DIR, "documents_storage")
 EDGE_SESSION_DIR = os.path.join(BASE_DIR, "armgs_session")

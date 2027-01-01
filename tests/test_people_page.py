@@ -5,16 +5,21 @@
 import os
 import sys
 import tempfile
+from datetime import date
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 os.environ.setdefault("PRO_HEADLESS", "1")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QApplication
 
 from app.core.database import DatabaseManager
 from app.people.people_page import PeoplePage
+from app.people.people_utils import (
+    has_pension_service, is_birthday_this_month, upcoming_jubilee_age,
+)
 
 _APP = None
 
@@ -175,6 +180,152 @@ def test_people_card_preview_shows_all_phones():
     text = page.person_info_label.text()
     check("Телефоны: +7 (999) 111-11-11, +7 (900) 222-33-44" in text,
           f"предпросмотр карточки: {text!r}")
+
+
+def test_birthday_jubilee_and_service_helpers():
+    """Дни рождения, юбилеи и выслуга: вспомогательные функции и фильтр «События»."""
+    today = date.today()
+
+    # --- День рождения в текущем месяце ---
+    check(is_birthday_this_month(f"1990-{today.month:02d}-15", today),
+          "день рождения в этом месяце")
+    other_month = today.month % 12 + 1
+    check(not is_birthday_this_month(f"1990-{other_month:02d}-15", today),
+          "день рождения в другом месяце")
+    check(is_birthday_this_month(f"15.{today.month:02d}.1990", today),
+          "формат ДД.ММ.ГГГГ")
+    check(not is_birthday_this_month("", today) and not is_birthday_this_month("не дата", today),
+          "пустая/битая дата — False")
+
+    # --- Юбилей в указанном году: возраст ≥ 20 и кратен 5 ---
+    check(upcoming_jubilee_age("1996-03-10", 2026) == 30, "30 лет в 2026")
+    check(upcoming_jubilee_age("2006-03-10", 2026) == 20, "20 лет в 2026")
+    check(upcoming_jubilee_age("1990-03-10", 2026) is None, "36 лет — не юбилей")
+    check(upcoming_jubilee_age("2007-03-10", 2026) is None, "19 лет — не юбилей")
+    check(upcoming_jubilee_age("1996-03-10", 2027) is None, "31 год в 2027 — не юбилей")
+    check(upcoming_jubilee_age("", 2026) is None, "без даты рождения — None")
+    check(upcoming_jubilee_age(f"{today.year - 45}-01-01") == 45,
+          "по умолчанию берётся текущий год")
+
+    # --- Выслуга ≥ 20 лет ---
+    check(has_pension_service(f"{today.year - 25}-01-01"), "25 лет стажа — выслуга есть")
+    check(not has_pension_service(f"{today.year - 3}-01-01"), "3 года стажа — выслуги нет")
+    check(not has_pension_service(""), "стаж не заполнен")
+    check(has_pension_service(f"{today.year - 32}-01-01", min_years=30), "порог 30 лет")
+    check(not has_pension_service(f"{today.year - 25}-01-01", min_years=30),
+          "25 лет меньше порога 30")
+
+    # --- Фильтр «События» во вкладке «Люди» ---
+    get_app()
+    db = DatabaseManager(os.path.join(tempfile.mkdtemp(), "events.db"))
+    birthday_iso = f"{today.year - 30}-{today.month:02d}-05"      # именинник + юбилей 30
+    jubilee_iso = f"{today.year - 40}-{other_month:02d}-05"       # юбилей 40, не именинник
+    plain_iso = f"{today.year - 36}-{other_month:02d}-15"         # без событий
+    pid_birthday = db.add_person("Иванов", "Иван", birth_date=birthday_iso,
+                                 hire_date=f"{today.year - 2}-01-10")
+    pid_jubilee = db.add_person("Петров", "Пётр", birth_date=jubilee_iso,
+                                hire_date=f"{today.year - 25}-01-10")   # выслуга 25 лет
+    pid_plain = db.add_person("Сидоров", "Сидор", birth_date=plain_iso,
+                              hire_date=f"{today.year - 5}-01-10")
+
+    page = PeoplePage(db, None)
+
+    def shown_ids():
+        table = page.people_table
+        return sorted(int(table.item(r, 0).data(Qt.ItemDataRole.UserRole))
+                      for r in range(table.rowCount()))
+
+    page.load_people()
+    check(shown_ids() == sorted([pid_birthday, pid_jubilee, pid_plain]),
+          f"«Все»: {shown_ids()}")
+
+    page.event_combo.setCurrentText("Именинники месяца")
+    page.load_people()
+    check(shown_ids() == [pid_birthday], f"именинники месяца: {shown_ids()}")
+
+    page.event_combo.setCurrentText("Юбиляры года")
+    page.load_people()
+    check(shown_ids() == sorted([pid_birthday, pid_jubilee]), f"юбиляры года: {shown_ids()}")
+
+    page.event_combo.setCurrentText("Выслуга ≥ 20 лет")
+    page.load_people()
+    check(shown_ids() == [pid_jubilee], f"выслуга ≥ 20 лет: {shown_ids()}")
+
+    page.reset_filters()
+    check(page.event_combo.currentIndex() == 0, "«Сбросить» возвращает фильтр «Все»")
+    check(shown_ids() == sorted([pid_birthday, pid_jubilee, pid_plain]),
+          f"после сброса: {shown_ids()}")
+
+    # --- Подсветка ячеек и подсказки ---
+    page.event_combo.setCurrentText("Все")
+    page.load_people()
+    table = page.people_table
+    row_of = {int(table.item(r, 0).data(Qt.ItemDataRole.UserRole)): r
+              for r in range(table.rowCount())}
+    birth_item = table.item(row_of[pid_birthday], 4)
+    check(birth_item.background().color().alpha() == 65,
+          f"именинник/юбиляр подсвечен мягким фоном: {birth_item.background().color().getRgb()}")
+    check("День рождения" in birth_item.toolTip() and "Юбилей" in birth_item.toolTip(),
+          f"подсказка дня рождения: {birth_item.toolTip()!r}")
+    svc_item = table.item(row_of[pid_jubilee], 7)
+    check(svc_item.background().color().alpha() == 65,
+          f"выслуга подсвечена мягким фоном: {svc_item.background().color().getRgb()}")
+    check(svc_item.toolTip() == "Выслуга 20+ лет",
+          f"подсказка выслуги: {svc_item.toolTip()!r}")
+    plain_birth = table.item(row_of[pid_plain], 4)
+    check(plain_birth.background().style() == Qt.BrushStyle.NoBrush,
+          "без событий подсветки нет")
+    page.close()
+
+
+def test_auto_backup_database():
+    """Ежедневная резервная копия БД: создание, отсутствие дубля, ротация."""
+    import sqlite3
+
+    get_app()
+    today = date.today().isoformat()
+    tmpdir = tempfile.mkdtemp()
+    db_path = os.path.join(tmpdir, "app.db")
+    db = DatabaseManager(db_path)
+    check(DatabaseManager._is_temp_db_path(db_path),
+          "БД во временной папке помечена как временная (автотесты)")
+    db.add_person("Иванов", "Иван")
+
+    backup_dir = os.path.join(tmpdir, "backups")
+    created = db.auto_backup_database(backup_dir)
+    expected = os.path.join(backup_dir, f"database_{today}.db")
+    check(created == expected, f"создана копия за сегодня: {created}")
+    check(os.path.isfile(expected) and os.path.getsize(expected) > 0,
+          "файл копии не пустой")
+
+    # Копия консистентна: данные читаются (снимок через sqlite3.backup).
+    conn = sqlite3.connect(expected)
+    try:
+        surnames = [r[0] for r in conn.execute("SELECT surname FROM people").fetchall()]
+    finally:
+        conn.close()
+    check(surnames == ["Иванов"], f"данные в копии: {surnames}")
+
+    # Повторный вызов в тот же день вторую копию не создаёт.
+    check(db.auto_backup_database(backup_dir) is None,
+          "повторный вызов в тот же день — копия не создаётся")
+    today_copies = [n for n in os.listdir(backup_dir) if n == f"database_{today}.db"]
+    check(len(today_copies) == 1, f"копий за сегодня: {today_copies}")
+
+    # Ротация: остаются только последние keep_last копий.
+    rot_dir = os.path.join(tmpdir, "backups_rot")
+    os.makedirs(rot_dir)
+    old_names = [f"database_2020-01-{d:02d}.db" for d in range(1, 6)]
+    for name in old_names:
+        with open(os.path.join(rot_dir, name), "wb") as fh:
+            fh.write(b"old")
+    created = db.auto_backup_database(rot_dir, keep_last=3)
+    check(created == os.path.join(rot_dir, f"database_{today}.db"),
+          f"новая копия в папке ротации: {created}")
+    left = sorted(os.listdir(rot_dir))
+    check(len(left) == 3, f"после ротации остаётся 3 копии: {left}")
+    check(left == sorted([f"database_{today}.db", old_names[-1], old_names[-2]]),
+          f"сохранены самые свежие копии: {left}")
 
 
 def main():
